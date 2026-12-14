@@ -1,0 +1,38 @@
+name: Build OH2P xiaoai-doubao (WebSearch + ZH)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-oh2p:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout patch repo
+        uses: actions/checkout@v4
+
+      - name: Clone rolazd/xiaoai-doubao v0.1.0
+        run: |
+          git clone --depth 1 --branch v0.1.0 https://github.com/rolazd/xiaoai-doubao.git upstream
+
+      - name: Apply websearch & Chinese persona patch
+        run: |
+          git -C upstream apply --check "$GITHUB_WORKSPACE/websearch-and-zh.patch"
+          git -C upstream apply "$GITHUB_WORKSPACE/websearch-and-zh.patch"
+          git -C upstream diff --stat
+
+      - name: Build ARMv7 toolchain & static sherpa-onnx
+        run: |
+          BUILD_JOBS=$(nproc) make -C upstream/xiaoai-plus/toolchain build-sherpa-static
+
+      - name: Cross-compile xiaoai_plus_speaker for OH2P
+        run: |
+          BUILD_JOBS=$(nproc) make -C upstream/xiaoai-plus/toolchain compile
+          file upstream/xiaoai-plus/build-armv7/xiaoai_plus_speaker
+          ls -lh upstream/xiaoai-plus/build-armv7/xiaoai_plus_speaker
+
+      - name: Upload OH2P binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaoai_plus_speaker_oh2p_websearch
+          path: upstream/xiaoai-plus/build-armv7/xiaoai_plus_speaker
+          retention-days: 14
