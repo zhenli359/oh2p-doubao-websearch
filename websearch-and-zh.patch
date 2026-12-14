@@ -1,0 +1,91 @@
+diff --git a/xiaoai-plus/src/config/config.cpp b/xiaoai-plus/src/config/config.cpp
+index 1111111..2222222 100644
+--- a/xiaoai-plus/src/config/config.cpp
++++ b/xiaoai-plus/src/config/config.cpp
+@@ -265,6 +265,8 @@
+     throw std::runtime_error("audio.playback_gain must be in (0,1]");
+   if(realtime.o2_end_smooth_window_ms<500 || realtime.o2_end_smooth_window_ms>50000 || realtime.o2_voice.empty())
+     throw std::runtime_error("invalid realtime.o2 window or voice");
++  if(realtime.o2_volc_websearch_result_count<1 || realtime.o2_volc_websearch_result_count>10)
++    throw std::runtime_error("invalid realtime.o2.volc_websearch_result_count (must be 1..10)");
+   if(realtime.protocol=="o2" && conversation.ordinary_barge_in)
+     throw std::runtime_error("O2 requires the existing half-duplex conversation path");
+   if (realtime.preset.model != "1.2.6.1") {
+@@ -319,6 +321,19 @@
+         if(parsed!=value->second.size())throw std::runtime_error("invalid realtime.o2.end_smooth_window_ms");
+       }
+       SetIfPresent(it->second,"voice",&cfg.realtime.o2_voice);
++      if(auto ws=it->second.find("enable_volc_websearch");ws!=it->second.end()) {
++        if(ws->second=="on" || ws->second=="true" || ws->second=="1") cfg.realtime.o2_enable_volc_websearch=true;
++        else if(ws->second=="off" || ws->second=="false" || ws->second=="0") cfg.realtime.o2_enable_volc_websearch=false;
++        else throw std::runtime_error("realtime.o2.enable_volc_websearch must be on/off or true/false");
++      }
++      SetIfPresent(it->second,"volc_websearch_type",&cfg.realtime.o2_volc_websearch_type);
++      SetIfPresent(it->second,"volc_websearch_api_key",&cfg.realtime.o2_volc_websearch_api_key);
++      if(auto cnt=it->second.find("volc_websearch_result_count");cnt!=it->second.end()) {
++        size_t parsed=0;
++        try{cfg.realtime.o2_volc_websearch_result_count=std::stoi(cnt->second,&parsed);}
++        catch(...){throw std::runtime_error("invalid realtime.o2.volc_websearch_result_count");}
++        if(parsed!=cnt->second.size())throw std::runtime_error("invalid realtime.o2.volc_websearch_result_count");
++      }
+     }
+ 
+     if (auto it = sections.find("wakeup"); it != sections.end()) {
+diff --git a/xiaoai-plus/src/config/config.hpp b/xiaoai-plus/src/config/config.hpp
+index 1111111..2222222 100644
+--- a/xiaoai-plus/src/config/config.hpp
++++ b/xiaoai-plus/src/config/config.hpp
+@@ -27,6 +27,10 @@
+   std::string protocol{"v3"}; // Programmatic callers; device load() defaults to O2.
+   int o2_end_smooth_window_ms{2500};
+   std::string o2_voice{"zh_female_vv_jupiter_bigtts"};
++  bool o2_enable_volc_websearch{false};
++  std::string o2_volc_websearch_type{"web_summary"};
++  std::string o2_volc_websearch_api_key;
++  int o2_volc_websearch_result_count{5};
+   std::string ws_url() const;
+   std::string api_key;
+   std::string app_id;
+diff --git a/xiaoai-plus/src/realtime/client.cpp b/xiaoai-plus/src/realtime/client.cpp
+index 1111111..2222222 100644
+--- a/xiaoai-plus/src/realtime/client.cpp
++++ b/xiaoai-plus/src/realtime/client.cpp
+@@ -172,12 +172,7 @@
+       std::string instructions = instructions_override.empty() ? cfg_.realtime.preset.system_role + " " +
+                                        cfg_.realtime.preset.speaking_style : instructions_override;
+       if(instructions_override.empty())
+-        instructions += " Volume requests: say only '好的'; handled locally, never say you cannot. "
+-                        "Usually 2 short sentences, never more than 3; a fun sound like \"Roar!\" doesn't count. At most one question, only at the end. "
+-                        "During children's English practice, be natural and encouraging. "
+-                        "Preserve the required identity question and continuation opening.";
+-      if(instructions_override.empty() && !cfg_.memory.enabled && cfg_.realtime.protocol=="o2")
+-        instructions = memory::PlaymateInstructions(cfg_.memory.child_names);
++        instructions += " 如果用户要求大声点或小声点，请只回复好的，音量由本地处理。";
+       create = session_.Create(instructions, cfg_.realtime.preset.voice, cfg_.memory.enabled);
+     }
+     sent = SendTextLocked(create);
+diff --git a/xiaoai-plus/src/realtime/o2_protocol.cpp b/xiaoai-plus/src/realtime/o2_protocol.cpp
+index 1111111..2222222 100644
+--- a/xiaoai-plus/src/realtime/o2_protocol.cpp
++++ b/xiaoai-plus/src/realtime/o2_protocol.cpp
+@@ -37,13 +37,18 @@
+   if(type=="session.create") {
+     const auto& s=msg.at("session");
+     J extra={{"model","1.2.1.1"},{"input_mod","keep_alive"},{"enable_user_query_exit",true},
+-             {"enable_music",cfg.preset.enable_music},{"enable_volc_websearch",false}};
++             {"enable_music",cfg.preset.enable_music},{"enable_volc_websearch",cfg.o2_enable_volc_websearch}};
++    if(cfg.o2_enable_volc_websearch) {
++      if(!cfg.o2_volc_websearch_type.empty())extra["volc_websearch_type"]=cfg.o2_volc_websearch_type;
++      if(!cfg.o2_volc_websearch_api_key.empty())extra["volc_websearch_api_key"]=cfg.o2_volc_websearch_api_key;
++      extra["volc_websearch_result_count"]=cfg.o2_volc_websearch_result_count;
++    }
+     if(s.contains("extension"))extra.update(s["extension"]["dialog"]["extra"]);
+     return Json(E::kStartSession,{{"asr",{{"extra",{{"enable_custom_vad",true},
+         {"end_smooth_window_ms",cfg.o2_end_smooth_window_ms}}}}},
+       {"tts",{{"speaker",cfg.o2_voice},{"audio_config",{{"format","pcm_s16le"},{"sample_rate",24000},{"channel",1}}}}},
+       {"dialog",{{"bot_name",cfg.preset.bot_name},{"system_role",s.at("instructions")},
+-        {"speaking_style","Cheerful, playful big buddy for young kids. English only. Slow, clear, simple words. Usually 2 short sentences, never more than 3; a fun sound like \"Roar!\" doesn't count. At most one question, only at the end."},
++        {"speaking_style",cfg.preset.speaking_style},
+         {"extra",extra}}}});
+   }
+   if(type=="input_audio_buffer.commit")return Json(E::kEndAsr,J::object());
